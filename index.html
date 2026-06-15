@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Frostward — Core Loop Prototype</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  :root{
+    --deep:#0b1733; --deep2:#13234d; --frost:#dbe9ff; --ice:#7fb6ff;
+    --torch:#ff9b3d; --aurora:#56e0a0; --parch:#f3e4c2;
+    --panel:rgba(11,23,51,.86); --border:#37548f;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:var(--deep);
+    font-family:'Courier New',ui-monospace,monospace;color:var(--frost);
+    -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+  #map{position:absolute;inset:0;background:var(--deep);z-index:0}
+  /* frost skin over the live map tiles */
+  .leaflet-tile-pane{filter:saturate(.55) brightness(.7) hue-rotate(178deg) contrast(1.05)}
+  .leaflet-container{background:var(--deep)}
+
+  .pixel{image-rendering:pixelated}
+
+  /* ---------- top HUD ---------- */
+  #hud{position:absolute;top:0;left:0;right:0;z-index:600;display:flex;gap:8px;
+    padding:10px 10px calc(env(safe-area-inset-top,0px));pointer-events:none}
+  .stat{flex:1;background:var(--panel);border:2px solid var(--border);border-radius:10px;
+    padding:8px 6px;text-align:center;backdrop-filter:blur(3px)}
+  .stat .label{font-size:9px;letter-spacing:1px;color:var(--ice);text-transform:uppercase}
+  .stat .val{font-size:18px;font-weight:bold;margin-top:2px}
+  .stat.aether .val{color:var(--aurora)}
+  .stat.domain .val{color:var(--torch)}
+  .stat.tribute .val{color:var(--parch)}
+
+  /* ---------- bottom action bar ---------- */
+  #actions{position:absolute;left:0;right:0;bottom:0;z-index:600;
+    padding:10px 10px calc(10px + env(safe-area-inset-bottom,0px));
+    display:flex;flex-direction:column;gap:8px}
+  #hint{background:var(--panel);border:2px solid var(--border);border-radius:10px;
+    padding:8px 10px;font-size:12px;line-height:1.35;color:var(--frost);min-height:38px}
+  #hint b{color:var(--aurora)}
+  .row{display:flex;gap:8px}
+  button.act{flex:1;font-family:inherit;font-size:13px;font-weight:bold;letter-spacing:.5px;
+    color:var(--deep);background:var(--parch);border:none;border-radius:10px;padding:14px 8px;
+    box-shadow:0 3px 0 #b89a5e;cursor:pointer}
+  button.act:active{transform:translateY(2px);box-shadow:0 1px 0 #b89a5e}
+  button.act.primary{background:var(--torch);box-shadow:0 3px 0 #b35f12;color:#1a0d00}
+  button.act.live{background:var(--aurora);box-shadow:0 3px 0 #2c8a5c}
+  button.act:disabled{opacity:.45;box-shadow:none}
+
+  /* ---------- sim D-pad ---------- */
+  #sim{position:absolute;right:12px;bottom:140px;z-index:600;
+    display:none;grid-template-columns:repeat(3,46px);grid-template-rows:repeat(3,46px);gap:5px}
+  #sim.show{display:grid}
+  #sim button{font-family:inherit;font-size:18px;color:var(--frost);
+    background:var(--panel);border:2px solid var(--border);border-radius:10px;cursor:pointer}
+  #sim button:active{background:var(--ice);color:var(--deep)}
+  #sim .empty{visibility:hidden}
+  #simlabel{position:absolute;right:12px;bottom:300px;z-index:600;display:none;
+    font-size:9px;color:var(--ice);background:var(--panel);border:1px solid var(--border);
+    border-radius:6px;padding:3px 6px}
+  #simlabel.show{display:block}
+
+  /* ---------- toggle pills (top-right under HUD) ---------- */
+  #tools{position:absolute;right:10px;top:70px;z-index:600;display:flex;flex-direction:column;gap:6px}
+  .pill{font-family:inherit;font-size:10px;color:var(--frost);background:var(--panel);
+    border:2px solid var(--border);border-radius:20px;padding:6px 10px;cursor:pointer}
+  .pill.on{background:var(--ice);color:var(--deep);border-color:var(--ice)}
+
+  /* ---------- intro overlay ---------- */
+  #intro{position:absolute;inset:0;z-index:1000;background:linear-gradient(160deg,#0b1733,#06102a);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;
+    text-align:center;padding:30px}
+  #intro h1{font-size:34px;letter-spacing:4px;margin:0;color:var(--frost);
+    text-shadow:0 0 18px rgba(127,182,255,.6)}
+  #intro .tag{color:var(--ice);font-size:13px;max-width:330px;line-height:1.5}
+  #intro ol{text-align:left;font-size:12px;color:var(--parch);max-width:320px;line-height:1.6;padding-left:20px}
+  #intro .start{font-size:15px;padding:16px 26px;flex:none}
+  .aurora{position:absolute;top:0;left:-20%;right:-20%;height:40%;z-index:-1;
+    background:radial-gradient(60% 100% at 30% 0,rgba(86,224,160,.25),transparent 70%),
+               radial-gradient(50% 100% at 75% 0,rgba(127,182,255,.25),transparent 70%);
+    filter:blur(6px);animation:drift 9s ease-in-out infinite alternate}
+  @keyframes drift{from{transform:translateX(-12px)}to{transform:translateX(12px)}}
+
+  /* toast */
+  #toast{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) scale(.9);
+    z-index:900;background:var(--panel);border:2px solid var(--aurora);border-radius:12px;
+    padding:14px 20px;font-size:14px;color:var(--frost);opacity:0;pointer-events:none;
+    transition:opacity .25s, transform .25s;text-align:center;max-width:80%}
+  #toast.show{opacity:1;transform:translate(-50%,-50%) scale(1)}
+
+  .you-dot{width:18px;height:18px;border-radius:50%;background:var(--torch);
+    border:3px solid #fff;box-shadow:0 0 14px var(--torch)}
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div id="hud">
+  <div class="stat aether"><div class="label">Aether</div><div class="val" id="sAether">0</div></div>
+  <div class="stat domain"><div class="label">Domains</div><div class="val" id="sDomains">0</div></div>
+  <div class="stat tribute"><div class="label">Gold</div><div class="val" id="sGold">0</div></div>
+</div>
+
+<div id="tools">
+  <button class="pill" id="simToggle">Sim: OFF</button>
+  <button class="pill" id="recenter">Recenter</button>
+</div>
+
+<div id="simlabel">SIM — move with the pad</div>
+<div id="sim">
+  <div class="empty"></div><button data-dir="N">▲</button><div class="empty"></div>
+  <button data-dir="W">◀</button><div class="empty"></div><button data-dir="E">▶</button>
+  <div class="empty"></div><button data-dir="S">▼</button><div class="empty"></div>
+</div>
+
+<div id="actions">
+  <div id="hint">Loading the Thaw…</div>
+  <div class="row">
+    <button class="act primary" id="btnWard">Walk a Wardline</button>
+    <button class="act" id="btnCairn">Anchor a Cairn</button>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<div id="intro">
+  <div class="aurora"></div>
+  <h1>FROSTWARD</h1>
+  <div class="tag">A frozen otherworld bleeds into ours through the <b style="color:var(--aurora)">Thaw</b>. Walk your real world to claim it.</div>
+  <ol>
+    <li><b>Walk</b> — your movement gathers <b style="color:var(--aurora)">aether</b>.</li>
+    <li><b>Walk a Wardline</b> — trace a loop on foot; what you enclose becomes your <b style="color:var(--torch)">Domain</b>.</li>
+    <li><b>Domains pay tribute</b> in gold — even while you rest.</li>
+  </ol>
+  <button class="act primary start" id="begin">Become Thawborn</button>
+  <div style="font-size:10px;color:var(--ice);max-width:300px">No GPS at your desk? Tap <b>Sim: OFF</b> after starting to walk with an on-screen pad.</div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+/* ============================================================
+   FROSTWARD — basic core loop prototype
+   Loop:  walk -> gather aether -> walk a Wardline -> enclose a
+          Domain -> Domain pays gold tribute -> repeat.
+   ============================================================ */
+
+const State = {
+  aether: 0,
+  gold: 0,
+  domains: [],          // {layer, area, points}
+  pos: null,            // {lat,lng}
+  lastPos: null,
+  mode: 'idle',         // 'idle' | 'ward'
+  trail: [],            // current wardline points
+  trailLine: null,
+  sim: false,
+  simLatLng: null,
+  watchId: null,
+  lastTick: Date.now(),
+};
+
+const WARD_COST = 40;          // aether to begin a Wardline
+const CAIRN_COST = 25;         // aether to anchor a Cairn
+const CAIRN_RADIUS = 35;       // metres claimed by a cairn
+const AETHER_PER_METRE = 1.2;  // walking reward
+const MIN_TRAIL_PTS = 4;       // points needed to close a loop
+
+/* ---------- map ---------- */
+let map, youMarker;
+function initMap(lat, lng){
+  map = L.map('map',{zoomControl:false,attributionControl:false}).setView([lat,lng],17);
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+    {maxZoom:20}).addTo(map);
+  const icon = L.divIcon({className:'',html:'<div class="you-dot"></div>',iconSize:[18,18],iconAnchor:[9,9]});
+  youMarker = L.marker([lat,lng],{icon}).addTo(map);
+}
+
+/* ---------- geometry helpers ---------- */
+function metresBetween(a,b){
+  const R=6371000, toR=Math.PI/180;
+  const dLat=(b.lat-a.lat)*toR, dLng=(b.lng-a.lng)*toR;
+  const la1=a.lat*toR, la2=b.lat*toR;
+  const h=Math.sin(dLat/2)**2 + Math.cos(la1)*Math.cos(la2)*Math.sin(dLng/2)**2;
+  return 2*R*Math.asin(Math.sqrt(h));
+}
+function polygonAreaM2(pts){
+  // equirectangular projection around mean lat, then shoelace
+  if(pts.length<3) return 0;
+  const R=6371000, toR=Math.PI/180;
+  const lat0=pts.reduce((s,p)=>s+p.lat,0)/pts.length*toR;
+  const xy=pts.map(p=>({x:p.lng*toR*Math.cos(lat0)*R, y:p.lat*toR*R}));
+  let a=0;
+  for(let i=0;i<xy.length;i++){
+    const j=(i+1)%xy.length;
+    a += xy[i].x*xy[j].y - xy[j].x*xy[i].y;
+  }
+  return Math.abs(a)/2;
+}
+
+/* ---------- UI helpers ---------- */
+const $=id=>document.getElementById(id);
+function render(){
+  $('sAether').textContent = Math.floor(State.aether);
+  $('sDomains').textContent = State.domains.length;
+  $('sGold').textContent = Math.floor(State.gold);
+  $('btnWard').disabled = (State.mode==='idle' && State.aether<WARD_COST);
+  $('btnCairn').disabled = (State.mode!=='idle') || State.aether<CAIRN_COST;
+}
+let toastT;
+function toast(msg){
+  const t=$('toast'); t.innerHTML=msg; t.classList.add('show');
+  clearTimeout(toastT); toastT=setTimeout(()=>t.classList.remove('show'),1800);
+}
+function hint(msg){ $('hint').innerHTML=msg; }
+
+/* ---------- position pipeline (GPS or sim feed the same path) ---------- */
+function onPosition(lat,lng){
+  const np={lat,lng};
+  if(!map) initMap(lat,lng);
+  State.pos=np;
+  youMarker.setLatLng([lat,lng]);
+
+  if(State.lastPos){
+    const d=metresBetween(State.lastPos,np);
+    if(d>0.5 && d<80){               // ignore jitter + GPS jumps
+      State.aether += d*AETHER_PER_METRE;
+      if(State.mode==='ward'){
+        State.trail.push(np);
+        State.trailLine.setLatLngs(State.trail.map(p=>[p.lat,p.lng]));
+        const closable = State.trail.length>=MIN_TRAIL_PTS;
+        hint(`Tracing your Wardline — <b>${State.trail.length}</b> points, ${Math.round(trailLength())} m walked. `+
+             (closable?`Tap <b>Close the Domain</b> to enclose.`:`Keep walking the perimeter…`));
+        $('btnWard').textContent = closable ? 'Close the Domain' : 'Walking…';
+      }
+      render();
+    }
+  }
+  State.lastPos=np;
+}
+function trailLength(){
+  let s=0; for(let i=1;i<State.trail.length;i++) s+=metresBetween(State.trail[i-1],State.trail[i]);
+  return s;
+}
+
+/* ---------- Wardline ---------- */
+function toggleWard(){
+  if(State.mode==='idle'){
+    if(State.aether<WARD_COST){ toast('Need more aether — walk to gather it.'); return; }
+    State.aether-=WARD_COST;
+    State.mode='ward';
+    State.trail = State.pos ? [State.pos] : [];
+    State.trailLine = L.polyline(State.trail.map(p=>[p.lat,p.lng]),
+      {color:'#56e0a0',weight:4,dashArray:'6 6'}).addTo(map);
+    $('btnWard').textContent='Walking…';
+    $('btnWard').classList.add('live');
+    $('btnCairn').disabled=true;
+    hint('Wardline started. Walk a loop back toward where you began.');
+    render();
+  } else {
+    closeWard();
+  }
+}
+function closeWard(){
+  if(State.trail.length<MIN_TRAIL_PTS){
+    toast('Walk a longer loop first.'); return;
+  }
+  const pts=State.trail.slice();
+  const area=polygonAreaM2(pts);
+  map.removeLayer(State.trailLine);
+  const layer=L.polygon(pts.map(p=>[p.lat,p.lng]),
+    {color:'#ff9b3d',weight:3,fillColor:'#7fb6ff',fillOpacity:.32}).addTo(map);
+  State.domains.push({layer,area,points:pts});
+  // reward scales gently with enclosed area
+  const reward=Math.round(20+area*0.05);
+  State.gold+=reward;
+  State.mode='idle'; State.trail=[]; State.trailLine=null;
+  $('btnWard').textContent='Walk a Wardline';
+  $('btnWard').classList.remove('live');
+  toast(`Domain claimed!<br>${Math.round(area).toLocaleString()} m² · +${reward} gold`);
+  hint('A new <b>Domain</b> is yours. It will pay tribute over time. Walk to gather aether and claim more.');
+  render();
+}
+
+/* ---------- Cairn ---------- */
+function anchorCairn(){
+  if(State.mode!=='idle'){ return; }
+  if(!State.pos){ toast('Waiting for your position…'); return; }
+  if(State.aether<CAIRN_COST){ toast('Need more aether to anchor.'); return; }
+  State.aether-=CAIRN_COST;
+  const c=L.circle([State.pos.lat,State.pos.lng],
+    {radius:CAIRN_RADIUS,color:'#ff9b3d',weight:2,fillColor:'#ff9b3d',fillOpacity:.18}).addTo(map);
+  L.marker([State.pos.lat,State.pos.lng],{icon:L.divIcon({className:'',html:'⛯',iconSize:[20,20]})}).addTo(map);
+  const area=Math.PI*CAIRN_RADIUS*CAIRN_RADIUS;
+  State.domains.push({layer:c,area,points:null});
+  const reward=Math.round(15+area*0.03);
+  State.gold+=reward;
+  toast(`Cairn anchored!<br>+${reward} gold`);
+  hint('Your Cairn pins this spot and the land around it. Tribute will flow.');
+  render();
+}
+
+/* ---------- tribute: domains pay gold over time ---------- */
+setInterval(()=>{
+  const now=Date.now();
+  const dt=(now-State.lastTick)/1000; State.lastTick=now;
+  let income=0;
+  for(const d of State.domains) income += (d.area*0.0006)*dt; // gentle trickle
+  if(income>0){ State.gold+=income; render(); }
+},1000);
+
+/* ---------- sim D-pad (desk testing without walking) ---------- */
+function setSim(on){
+  State.sim=on;
+  $('sim').classList.toggle('show',on);
+  $('simlabel').classList.toggle('show',on);
+  $('simToggle').classList.toggle('on',on);
+  $('simToggle').textContent='Sim: '+(on?'ON':'OFF');
+  if(on){
+    if(State.watchId!=null){ navigator.geolocation.clearWatch(State.watchId); State.watchId=null; }
+    State.simLatLng = State.pos || {lat:51.5079,lng:-0.0877}; // London Bridge default
+    onPosition(State.simLatLng.lat,State.simLatLng.lng);
+    map.setView([State.simLatLng.lat,State.simLatLng.lng],18);
+    hint('<b>Sim mode.</b> Use the pad (lower right) to walk. Try: tap <b>Walk a Wardline</b>, trace a square, then close it.');
+  } else {
+    startGPS();
+  }
+}
+function simStep(dir){
+  if(!State.simLatLng) return;
+  const step=0.00009; // ~10 m of latitude
+  const lngStep=step/Math.max(0.2,Math.cos(State.simLatLng.lat*Math.PI/180)); // keep E/W steps ~10 m too
+  if(dir==='N') State.simLatLng.lat+=step;
+  if(dir==='S') State.simLatLng.lat-=step;
+  if(dir==='E') State.simLatLng.lng+=lngStep;
+  if(dir==='W') State.simLatLng.lng-=lngStep;
+  onPosition(State.simLatLng.lat,State.simLatLng.lng);
+  map.panTo([State.simLatLng.lat,State.simLatLng.lng]);
+}
+
+/* ---------- GPS ---------- */
+function startGPS(){
+  if(!('geolocation' in navigator)){
+    toast('No GPS here — switching to Sim.'); setSim(true); return;
+  }
+  hint('Finding you on the map…');
+  State.watchId=navigator.geolocation.watchPosition(
+    p=>onPosition(p.coords.latitude,p.coords.longitude),
+    err=>{
+      hint('GPS unavailable ('+err.message+'). Tap <b>Sim: OFF → ON</b> to walk with the pad.');
+      toast('GPS blocked — try Sim mode.');
+    },
+    {enableHighAccuracy:true,maximumAge:1000,timeout:15000}
+  );
+}
+
+/* ---------- wire up ---------- */
+$('begin').addEventListener('click',()=>{
+  $('intro').style.display='none';
+  // boot with a default view so the map exists immediately
+  initMap(51.5079,-0.0877);
+  hint('Walk to gather <b>aether</b>. With 40 aether you can <b>Walk a Wardline</b>.');
+  render();
+  startGPS();
+});
+$('btnWard').addEventListener('click',toggleWard);
+$('btnCairn').addEventListener('click',anchorCairn);
+$('simToggle').addEventListener('click',()=>setSim(!State.sim));
+$('recenter').addEventListener('click',()=>{ if(State.pos) map.setView([State.pos.lat,State.pos.lng],18); });
+document.querySelectorAll('#sim button[data-dir]').forEach(b=>{
+  b.addEventListener('click',()=>simStep(b.dataset.dir));
+});
+render();
+</script>
+</body>
+</html>
